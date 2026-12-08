@@ -46,7 +46,7 @@ export default function ContactFooter() {
             <ul className="space-y-2.5 text-sm text-[#FDF6EE]">
               <li className="flex items-center gap-2.5">
                 <Phone className="h-4 w-4 shrink-0 text-[#F3C6B6]" />
-                <span>+62 812-3456-7890 (WhatsApp)</span>
+                <span>+62 895-4105-65270 (WhatsApp)</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <Instagram className="h-4 w-4 shrink-0 text-[#F3C6B6]" />
@@ -63,7 +63,7 @@ export default function ContactFooter() {
         {/* Mandatory Footer Attribution */}
         <div className="mt-12 border-t border-white/15 pt-6 text-center text-xs text-[#F5DFD6] sm:text-sm">
           <p>
-            Dibuat oleh [NAMA MAHASISWA], NIM [NIM] — Tugas Cloud Computing,
+            Dibuat oleh Sarah IStikomah, NIM 241011700614 — Tugas Cloud Computing,
             di-deploy di Vercel
           </p>
         </div>
