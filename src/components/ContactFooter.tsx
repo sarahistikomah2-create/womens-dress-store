@@ -63,8 +63,8 @@ export default function ContactFooter() {
         {/* Mandatory Footer Attribution */}
         <div className="mt-12 border-t border-white/15 pt-6 text-center text-xs text-[#F5DFD6] sm:text-sm">
           <p>
-            Dibuat oleh Sarah Istikomah, no hp 089541056270 — Tugas Cloud Computing,
-            di-deploy di Vercel
+            Dibuat oleh Sarah Istikomah, NIM 241011700614 | No. HP
+            0895410565270 — Tugas Cloud Computing, di-deploy di Vercel
           </p>
         </div>
       </div>
