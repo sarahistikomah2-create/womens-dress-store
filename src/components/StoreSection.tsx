@@ -63,7 +63,7 @@ function formatRupiah(amount: number): string {
 }
 
 function getProductMeta(product: Product, index: number) {
-  const anyProduct = product as Record<string, unknown>;
+ const anyProduct = product as unknown as Record<string, unknown>;
   const imageData =
     typeof anyProduct.image_url === "string" && anyProduct.image_url.trim()
       ? anyProduct.image_url.trim()
