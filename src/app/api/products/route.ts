@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createProduct, getProducts } from "@/lib/db";
+import { validateProductPayload } from "@/lib/product-validation";
 
 export const dynamic = "force-dynamic";
 
@@ -22,39 +23,14 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const name = typeof body.name === "string" ? body.name.trim() : "";
-    const description =
-      typeof body.description === "string" ? body.description.trim() : "";
-    const rawPrice = Number(body.price);
+    const body = (await request.json()) as Record<string, unknown>;
+    const validation = validateProductPayload(body);
 
-    if (!name) {
-      return NextResponse.json(
-        { error: "Nama produk wajib diisi." },
-        { status: 400 }
-      );
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 });
     }
 
-    if (name.length > 255) {
-      return NextResponse.json(
-        { error: "Nama produk maksimal 255 karakter." },
-        { status: 400 }
-      );
-    }
-
-    if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
-      return NextResponse.json(
-        { error: "Harga produk harus berupa angka lebih dari 0." },
-        { status: 400 }
-      );
-    }
-
-    const product = await createProduct({
-      name,
-      price: Math.round(rawPrice),
-      description:
-        description || "Koleksi dress wanita elegan dari Women's Dress Store.",
-    });
+    const product = await createProduct(validation.data);
 
     return NextResponse.json(
       {

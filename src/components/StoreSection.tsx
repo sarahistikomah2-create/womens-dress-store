@@ -62,6 +62,76 @@ function formatRupiah(amount: number): string {
   }).format(amount);
 }
 
+/**
+ * Mengompres foto yang dipilih pengguna via canvas (maks. sisi 800px, JPEG 82%)
+ * agar foto kamera HP berukuran besar tetap ringan disimpan di PostgreSQL.
+ */
+async function compressImageFile(file: File): Promise<string> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("File harus berupa gambar (JPG, PNG, WEBP, dll.).");
+  }
+
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error("Ukuran file gambar maksimal 10 MB.");
+  }
+
+  // Untuk SVG kecil, baca langsung tanpa rasterisasi canvas
+  if (file.type === "image/svg+xml") {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("Gagal membaca file gambar."));
+      };
+      reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Gagal membaca file gambar."));
+    };
+    reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDimension = 800;
+      let { width, height } = img;
+      if (width > maxDimension || height > maxDimension) {
+        if (width >= height) {
+          height = Math.round((height * maxDimension) / width);
+          width = maxDimension;
+        } else {
+          width = Math.round((width * maxDimension) / height);
+          height = maxDimension;
+        }
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 function getProductMeta(product: Product, index: number) {
  const anyProduct = product as unknown as Record<string, unknown>;
   const imageData =
@@ -132,7 +202,11 @@ export default function StoreSection({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [editName, setEditName] = useState("");
   const [editPrice, setEditPrice] = useState("");
+  const [editCategory, setEditCategory] = useState<string>("Casual Dress");
+  const [editImageData, setEditImageData] = useState<string>("");
+  const [editImageName, setEditImageName] = useState<string>("");
   const [editDescription, setEditDescription] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Form Tambah Produk (pakai file gambar tanpa URL)
@@ -148,37 +222,46 @@ export default function StoreSection({
     text: string;
   } | null>(null);
 
-  function handleImageFileChange(e: ChangeEvent<HTMLInputElement>) {
+  async function handleImageFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setSubmitMessage({
-        type: "error",
-        text: "File harus berupa gambar (JPG, PNG, WEBP, dll.).",
-      });
-      return;
-    }
-
-    // Batasi ukuran maksimal 1.5 MB agar payload request & database tetap ringan
-    const maxBytes = 1.5 * 1024 * 1024;
-    if (file.size > maxBytes) {
-      setSubmitMessage({
-        type: "error",
-        text: "Ukuran gambar maksimal 1,5 MB. Silakan pilih file yang lebih kecil.",
-      });
-      return;
-    }
-
     setSubmitMessage(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setImageFileData(reader.result);
-        setImageFileName(file.name);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file);
+      setImageFileData(compressed);
+      setImageFileName(file.name);
+    } catch (error) {
+      setSubmitMessage({
+        type: "error",
+        text:
+          error instanceof Error
+            ? error.message
+            : "Gagal memproses file gambar.",
+      });
+    } finally {
+      e.target.value = "";
+    }
+  }
+
+  async function handleEditImageFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setEditError(null);
+    try {
+      const compressed = await compressImageFile(file);
+      setEditImageData(compressed);
+      setEditImageName(file.name);
+    } catch (error) {
+      setEditError(
+        error instanceof Error
+          ? error.message
+          : "Gagal memproses file gambar."
+      );
+    } finally {
+      e.target.value = "";
+    }
   }
 
   function clearSelectedImage() {
@@ -244,7 +327,15 @@ export default function StoreSection({
     setEditingProduct(product);
     setEditName(product.name);
     setEditPrice(String(product.price));
+    setEditCategory(product.category || "Casual Dress");
+    setEditImageData(
+      product.image_url && product.image_url !== DEFAULT_DRESS_IMAGE
+        ? product.image_url
+        : ""
+    );
+    setEditImageName(product.image_url ? "Foto saat ini" : "");
     setEditDescription(product.description ?? "");
+    setEditError(null);
   }
 
   async function handleSaveEdit(e: FormEvent<HTMLFormElement>) {
@@ -252,10 +343,16 @@ export default function StoreSection({
     if (!editingProduct) return;
 
     const parsedPrice = Number(editPrice);
-    if (!editName.trim() || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+    if (!editName.trim()) {
+      setEditError("Nama produk wajib diisi.");
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setEditError("Harga produk harus lebih dari Rp0.");
       return;
     }
 
+    setEditError(null);
     setIsSavingEdit(true);
     try {
       const response = await fetch(`/api/products/${editingProduct.id}`, {
@@ -264,37 +361,32 @@ export default function StoreSection({
         body: JSON.stringify({
           name: editName.trim(),
           price: Math.round(parsedPrice),
+          category: editCategory,
+          image_url: editImageData || null,
           description: editDescription.trim(),
         }),
       });
 
-      if (response.ok) {
-        const data = await response.json();
-        const updated = data.product ?? {
-          ...editingProduct,
-          name: editName.trim(),
-          price: Math.round(parsedPrice),
-          description: editDescription.trim(),
-        };
-        setProducts((prev) =>
-          prev.map((item) => (item.id === editingProduct.id ? updated : item))
-        );
-        router.refresh();
-      } else {
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Gagal memperbarui produk.");
+      }
+
+      if (data.product) {
         setProducts((prev) =>
           prev.map((item) =>
-            item.id === editingProduct.id
-              ? {
-                  ...item,
-                  name: editName.trim(),
-                  price: Math.round(parsedPrice),
-                  description: editDescription.trim(),
-                }
-              : item
+            item.id === editingProduct.id ? data.product : item
           )
         );
       }
+      router.refresh();
       setEditingProduct(null);
+    } catch (error) {
+      setEditError(
+        error instanceof Error
+          ? error.message
+          : "Terjadi kesalahan saat memperbarui produk."
+      );
     } finally {
       setIsSavingEdit(false);
     }
@@ -327,7 +419,7 @@ export default function StoreSection({
         price: Math.round(parsedPrice),
         description: description.trim(),
         category,
-        image_url: imageFileData || DEFAULT_DRESS_IMAGE,
+        image_url: imageFileData || null,
       };
 
       const response = await fetch("/api/products", {
@@ -708,7 +800,7 @@ export default function StoreSection({
                       Klik untuk pilih foto dress
                     </span>
                     <span className="mt-0.5 text-xs text-[#6B4A54]">
-                      JPG, PNG, atau WEBP (maks. 1,5 MB)
+                      JPG, PNG, atau WEBP (maks. 10 MB, otomatis dioptimalkan)
                     </span>
                     <input
                       id="product-image-file"
@@ -824,10 +916,10 @@ export default function StoreSection({
       {/* MODAL EDIT PRODUK */}
       {editingProduct && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-3xl border border-rose-100 bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-rose-100 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="font-serif text-xl font-bold text-[#441120]">
-                Edit Produk
+                Edit Produk &amp; Foto
               </h3>
               <button
                 type="button"
@@ -840,6 +932,70 @@ export default function StoreSection({
             </div>
 
             <form onSubmit={handleSaveEdit} className="mt-4 space-y-4">
+              {/* Foto Produk di Modal Edit */}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-[#441120]">
+                  Foto Produk
+                </label>
+                {editImageData ? (
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-[#FFFDFB] p-2.5">
+                    <div className="flex items-center gap-3 overflow-hidden">
+                      <img
+                        src={editImageData}
+                        alt="Preview foto edit"
+                        className="h-16 w-14 shrink-0 rounded-xl object-cover"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-[#2F1B22]">
+                          {editImageName || "Foto terpilih"}
+                        </p>
+                        <label
+                          htmlFor="edit-product-image-file"
+                          className="mt-0.5 inline-block cursor-pointer text-xs font-semibold text-[#7A1C33] hover:underline"
+                        >
+                          Ganti foto
+                        </label>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditImageData("");
+                        setEditImageName("");
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Hapus</span>
+                    </button>
+                    <input
+                      id="edit-product-image-file"
+                      type="file"
+                      accept="image/*"
+                      onChange={handleEditImageFileChange}
+                      className="sr-only"
+                    />
+                  </div>
+                ) : (
+                  <label
+                    htmlFor="edit-product-image-file"
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-rose-300 bg-[#FFFDFB] px-4 py-4 text-center transition hover:bg-rose-50/50"
+                  >
+                    <ImagePlus className="h-5 w-5 text-[#7A1C33]" />
+                    <span className="text-xs font-semibold text-[#441120]">
+                      Pilih foto dari perangkat (JPG, PNG, WEBP)
+                    </span>
+                    <input
+                      id="edit-product-image-file"
+                      type="file"
+                      accept="image/*"
+                      onChange={handleEditImageFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
+              </div>
+
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#441120]">
                   Nama Produk
@@ -853,18 +1009,37 @@ export default function StoreSection({
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#441120]">
-                  Harga (Rp)
-                </label>
-                <input
-                  type="number"
-                  required
-                  min={1000}
-                  value={editPrice}
-                  onChange={(e) => setEditPrice(e.target.value)}
-                  className="w-full rounded-xl border border-rose-200 px-3.5 py-2.5 text-sm text-[#2F1B22] focus:border-[#7A1C33] focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#441120]">
+                    Harga (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1000}
+                    value={editPrice}
+                    onChange={(e) => setEditPrice(e.target.value)}
+                    className="w-full rounded-xl border border-rose-200 px-3.5 py-2.5 text-sm text-[#2F1B22] focus:border-[#7A1C33] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#441120]">
+                    Kategori
+                  </label>
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-sm text-[#2F1B22] focus:border-[#7A1C33] focus:outline-none"
+                  >
+                    {CATEGORIES.filter((c) => c !== "Semua Dress").map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -878,6 +1053,13 @@ export default function StoreSection({
                   className="w-full rounded-xl border border-rose-200 px-3.5 py-2.5 text-sm text-[#2F1B22] focus:border-[#7A1C33] focus:outline-none"
                 />
               </div>
+
+              {editError && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>{editError}</span>
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

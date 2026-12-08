@@ -5,6 +5,8 @@ export interface Product {
   name: string;
   price: number;
   description: string | null;
+  category: string | null;
+  image_url: string | null;
   created_at: string;
 }
 
@@ -12,42 +14,58 @@ export interface NewProductInput {
   name: string;
   price: number;
   description: string;
+  category?: string | null;
+  image_url?: string | null;
+}
+
+export interface UpdateProductInput {
+  name: string;
+  price: number;
+  description: string;
+  category?: string | null;
+  image_url?: string | null;
 }
 
 const INITIAL_PRODUCTS: NewProductInput[] = [
   {
     name: "Floral Maxi Dress",
     price: 150000,
+    category: "Floral & Summer",
     description:
       "Dress panjang bermotif bunga lembut dengan bahan sifon ringan yang jatuh anggun, cocok untuk acara santai maupun garden party.",
   },
   {
     name: "Casual Dress",
     price: 150000,
+    category: "Casual Dress",
     description:
       "Dress kasual bernuansa krem hangat dari katun rayon adem, nyaman dipakai seharian untuk hangout atau aktivitas harian.",
   },
   {
     name: "Elegant Dress",
     price: 150000,
+    category: "Evening Gown",
     description:
       "Siluet A-line modern berwarna peach lembut dengan detail lipit halus di pinggang untuk tampilan rapi dan berkelas.",
   },
   {
     name: "Mini Dress",
     price: 150000,
+    category: "Casual Dress",
     description:
       "Mini dress manis bernuansa merah muda dengan potongan feminin dan kerah manis, pas untuk kencan atau brunch akhir pekan.",
   },
   {
     name: "Party Dress",
     price: 150000,
+    category: "Pesta",
     description:
       "Dress pesta warna marun mewah berbahan satin lembut yang memberi kesan glamor dan percaya diri di malam spesial.",
   },
   {
     name: "Summer Dress",
     price: 150000,
+    category: "Floral & Summer",
     description:
       "Dress musim panas yang sejuk dan breathable dengan potongan flowy, ideal untuk liburan pantai maupun jalan sore.",
   },
@@ -105,7 +123,8 @@ export function getPool(): Pool {
 }
 
 /**
- * Memastikan tabel `products` tersedia dan terisi 6 data awal jika masih kosong.
+ * Memastikan tabel `products` tersedia (termasuk migrasi kolom `category` & `image_url`)
+ * dan terisi 6 data awal jika masih kosong.
  */
 export async function ensureProductsTable(): Promise<void> {
   if (!globalForDb.dbInitPromise) {
@@ -117,8 +136,20 @@ export async function ensureProductsTable(): Promise<void> {
           name VARCHAR(255) NOT NULL,
           price INTEGER NOT NULL,
           description TEXT,
+          category VARCHAR(100),
+          image_url TEXT,
           created_at TIMESTAMP DEFAULT NOW()
         );
+      `);
+
+      // Migrasi otomatis untuk database yang sudah dibuat sebelumnya
+      await pool.query(`
+        ALTER TABLE products
+        ADD COLUMN IF NOT EXISTS category VARCHAR(100);
+      `);
+      await pool.query(`
+        ALTER TABLE products
+        ADD COLUMN IF NOT EXISTS image_url TEXT;
       `);
 
       const countResult = await pool.query<{ count: number }>(
@@ -129,13 +160,18 @@ export async function ensureProductsTable(): Promise<void> {
       if (total === 0) {
         const values: unknown[] = [];
         const placeholders = INITIAL_PRODUCTS.map((item, idx) => {
-          const offset = idx * 3;
-          values.push(item.name, item.price, item.description);
-          return `($${offset + 1}, $${offset + 2}, $${offset + 3})`;
+          const offset = idx * 4;
+          values.push(
+            item.name,
+            item.price,
+            item.description,
+            item.category ?? null
+          );
+          return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4})`;
         }).join(", ");
 
         await pool.query(
-          `INSERT INTO products (name, price, description) VALUES ${placeholders};`,
+          `INSERT INTO products (name, price, description, category) VALUES ${placeholders};`,
           values
         );
       }
@@ -154,6 +190,8 @@ interface ProductRow {
   name: string;
   price: number;
   description: string | null;
+  category: string | null;
+  image_url: string | null;
   created_at: Date | string;
 }
 
@@ -163,6 +201,8 @@ function serializeProduct(row: ProductRow): Product {
     name: row.name,
     price: row.price,
     description: row.description,
+    category: row.category ?? null,
+    image_url: row.image_url ?? null,
     created_at:
       row.created_at instanceof Date
         ? row.created_at.toISOString()
@@ -174,7 +214,7 @@ export async function getProducts(): Promise<Product[]> {
   await ensureProductsTable();
   const pool = getPool();
   const result = await pool.query<ProductRow>(
-    `SELECT id, name, price, description, created_at
+    `SELECT id, name, price, description, category, image_url, created_at
      FROM products
      ORDER BY created_at DESC, id DESC;`
   );
@@ -185,12 +225,57 @@ export async function createProduct(input: NewProductInput): Promise<Product> {
   await ensureProductsTable();
   const pool = getPool();
   const result = await pool.query<ProductRow>(
-    `INSERT INTO products (name, price, description)
-     VALUES ($1, $2, $3)
-     RETURNING id, name, price, description, created_at;`,
-    [input.name.trim(), Math.round(input.price), input.description.trim()]
+    `INSERT INTO products (name, price, description, category, image_url)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id, name, price, description, category, image_url, created_at;`,
+    [
+      input.name.trim(),
+      Math.round(input.price),
+      input.description.trim(),
+      input.category?.trim() || null,
+      input.image_url?.trim() || null,
+    ]
   );
   return serializeProduct(result.rows[0]);
+}
+
+export async function updateProduct(
+  id: number,
+  input: UpdateProductInput
+): Promise<Product | null> {
+  await ensureProductsTable();
+  const pool = getPool();
+  const result = await pool.query<ProductRow>(
+    `UPDATE products
+     SET name = $1,
+         price = $2,
+         description = $3,
+         category = $4,
+         image_url = $5
+     WHERE id = $6
+     RETURNING id, name, price, description, category, image_url, created_at;`,
+    [
+      input.name.trim(),
+      Math.round(input.price),
+      input.description.trim(),
+      input.category?.trim() || null,
+      input.image_url?.trim() || null,
+      id,
+    ]
+  );
+
+  if (result.rows.length === 0) {
+    return null;
+  }
+
+  return serializeProduct(result.rows[0]);
+}
+
+export async function deleteProduct(id: number): Promise<boolean> {
+  await ensureProductsTable();
+  const pool = getPool();
+  const result = await pool.query("DELETE FROM products WHERE id = $1;", [id]);
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function checkDatabaseHealth(): Promise<void> {
